@@ -12,6 +12,7 @@ A secure, blockchain-powered document verification system with IPFS storage, OCR
 - **📊 Analytics Dashboard**: Real-time statistics and visualizations
 - **📂 Document Inventory**: Manage and view verified documents
 - **🔐 Secure Authentication**: Session-based user authentication
+- **🤖 AI-Powered OCR**: Google Gemini Flash API for advanced text extraction
 
 ## 🛠️ Tech Stack
 
@@ -19,7 +20,7 @@ A secure, blockchain-powered document verification system with IPFS storage, OCR
 - **Frontend**: Vanilla HTML, CSS, JavaScript (no frameworks)
 - **Blockchain**: Web3.js, Ethereum Sepolia Testnet
 - **Storage**: IPFS via Pinata
-- **OCR**: Tesseract.js
+- **OCR**: Google Gemini Flash API (AI-powered text extraction)
 - **Charts**: Chart.js
 - **Authentication**: Express Session + MongoDB Store
 
@@ -78,6 +79,12 @@ cp .env.example .env
 2. Get API keys from dashboard
 3. Add `PINATA_API_KEY` and `PINATA_SECRET_API_KEY`
 
+#### Gemini API (AI OCR)
+
+1. Create account at [Google AI Studio](https://aistudio.google.com/)
+2. Generate API key from dashboard
+3. Add `GEMINI_API_KEY` to .env file
+
 #### Ethereum Wallet
 
 1. Create Ethereum wallet (use MetaMask)
@@ -120,6 +127,11 @@ docV/
 | `PRIVATE_KEY`           | Ethereum private key      | `your-private-key`                               |
 | `PINATA_API_KEY`        | Pinata API key            | `your-api-key`                                   |
 | `PINATA_SECRET_API_KEY` | Pinata secret key         | `your-secret-key`                                |
+| `GEMINI_API_KEY`        | Google Gemini API key     | `AIzaSyC...`                                     |
+| `GEMINI_MODEL`          | Gemini model name         | `gemini-2.0-flash-exp`                          |
+| `GEMINI_MAX_RETRIES`    | Max retry attempts        | `3`                                              |
+| `GEMINI_TIMEOUT`        | Request timeout (ms)      | `30000`                                          |
+| `GEMINI_MAX_CONCURRENT` | Max concurrent requests   | `5`                                              |
 
 ## 🧪 Testing
 
@@ -178,9 +190,10 @@ PORT=3001
 
 **OCR not working**
 
-- Ensure eng.traineddata file exists
-- Check document image quality
-- Verify Tesseract.js installation
+- Check GEMINI_API_KEY in .env file
+- Verify API key is valid and has quota
+- Ensure document format is supported (JPEG, PNG, PDF)
+- Check document file size (max 20MB)
 
 **MetaMask issues**
 

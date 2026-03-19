@@ -8,11 +8,12 @@ import { v4 as uuidv4 } from "uuid";
 import Web3 from "web3";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
-import { createWorker } from 'tesseract.js';
 import qrcode from 'qrcode';
 import MongoStore from "connect-mongodb-session";
 import pinataSDK from '@pinata/sdk';
 import stream from 'stream';
+import { GeminiOCRService } from './src/services/gemini/index.js';
+import { GmailOTPService } from './src/services/gmail/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +30,7 @@ console.log('- WEB3_PROVIDER_URL:', process.env.WEB3_PROVIDER_URL ? '✅ Set' : 
 console.log('- ACCOUNT_ADDRESS:', process.env.ACCOUNT_ADDRESS ? '✅ Set' : '❌ Missing');
 console.log('- PRIVATE_KEY:', process.env.PRIVATE_KEY ? '✅ Set' : '❌ Missing');
 console.log('- SESSION_SECRET:', process.env.SESSION_SECRET ? '✅ Set' : '❌ Missing');
+console.log('- GEMINI_API_KEY:', process.env.GEMINI_API_KEY ? '✅ Set' : '❌ Missing');
 console.log('- PORT:', process.env.PORT ? '✅ Set' : '❌ Missing');
 console.log('📍 Current working directory:', process.cwd());
 console.log('📁 .env file path:', path.join(__dirname, '.env'));
@@ -40,7 +42,19 @@ app.set('trust proxy', 1);
 
 // CORS configuration for frontend-backend communication
 app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', 'http://localhost:3001');
+    // Allow requests from the same origin (since frontend is served by the same server)
+    const allowedOrigins = [
+        `http://localhost:${port}`,
+        'http://localhost:3000',
+        'http://localhost:3001',
+        'http://localhost:5000'
+    ];
+    
+    const origin = req.headers.origin;
+    if (allowedOrigins.includes(origin)) {
+        res.header('Access-Control-Allow-Origin', origin);
+    }
+    
     res.header('Access-Control-Allow-Credentials', 'true');
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
@@ -145,29 +159,58 @@ async function sendHashToBlockchain(fileHash) {
         return null;
     }
 }
-// --- Tesseract.js Worker Initialization (improved) ---
-let worker;
-let workerReady = false;
+// --- Gemini OCR Service Initialization ---
+let geminiOCRService;
+let ocrServiceReady = false;
 
 (async () => {
     try {
-        worker = await createWorker('eng');
-        // Note: loadLanguage and initialize are deprecated in newer versions
-        // Workers now come pre-loaded and pre-initialized
-        workerReady = true;
-        console.log(" Tesseract.js worker initialized successfully.");
+        const geminiApiKey = process.env.GEMINI_API_KEY;
+        if (!geminiApiKey) {
+            throw new Error('GEMINI_API_KEY environment variable is required');
+        }
+
+        geminiOCRService = new GeminiOCRService(geminiApiKey);
+        await geminiOCRService.initialize();
+        ocrServiceReady = true;
+        console.log("✅ Gemini OCR Service initialized successfully.");
     } catch (err) {
-        console.error(" Error initializing Tesseract.js worker:", err.message || err);
-        workerReady = false;
+        console.error("❌ Error initializing Gemini OCR Service:", err.message || err);
+        ocrServiceReady = false;
     }
 })();
 
-// Helper function to ensure worker is ready
-async function ensureWorkerReady() {
-    if (!worker || !workerReady) {
-        throw new Error('OCR worker is not ready. Please try again in a moment.');
+// --- Gmail OTP Service Initialization ---
+let gmailOTPService;
+let otpServiceReady = false;
+
+(async () => {
+    try {
+        gmailOTPService = new GmailOTPService();
+        await gmailOTPService.initialize();
+        otpServiceReady = true;
+        console.log("✅ Gmail OTP Service initialized successfully.");
+    } catch (err) {
+        console.error("❌ Error initializing Gmail OTP Service:", err.message || err);
+        console.log("ℹ️  Gmail OTP Service will be available after OAuth2 setup");
+        otpServiceReady = false;
     }
-    return worker;
+})();
+
+// Helper function to ensure OCR service is ready
+async function ensureOCRServiceReady() {
+    if (!geminiOCRService || !ocrServiceReady) {
+        throw new Error('OCR service is not ready. Please try again in a moment.');
+    }
+    return geminiOCRService;
+}
+
+// Helper function to ensure OTP service is ready
+async function ensureOTPServiceReady() {
+    if (!gmailOTPService || !otpServiceReady) {
+        throw new Error('OTP service is not ready. Please complete Gmail OAuth2 setup first.');
+    }
+    return gmailOTPService;
 }
 
 // --- Mongoose Schemas ---
@@ -176,9 +219,22 @@ const userSchema = new mongoose.Schema({
     email: { type: String, required: true, unique: true },
     password: { type: String, required: true },
     phone: { type: String },
-    walletAddress: { type: String, unique: true, sparse: true }
+    walletAddress: { type: String, unique: true, sparse: true },
+    emailVerified: { type: Boolean, default: false },
+    verifiedAt: { type: Date }
 });
 const User = mongoose.model("User", userSchema, "users");
+
+const otpVerificationSchema = new mongoose.Schema({
+    email: { type: String, required: true },
+    otp: { type: String, required: true },
+    type: { type: String, enum: ['signup', 'signin'], required: true },
+    expiresAt: { type: Date, required: true },
+    attempts: { type: Number, default: 0 },
+    verified: { type: Boolean, default: false },
+    createdAt: { type: Date, default: Date.now }
+});
+const OTPVerification = mongoose.model("OTPVerification", otpVerificationSchema, "otp_verifications");
 
 const authorizedDocumentSchema = new mongoose.Schema({
     docNumber: { type: String, required: true, unique: true },
@@ -237,26 +293,292 @@ function isAuthenticated(req, res, next) {
 // --- ROUTES (Defined after all Models & Middleware) ---
 // ----------------------------------------------------
 
-// Authentication Routes (omitted for brevity)
+// Gmail OAuth2 Setup Routes
+app.get("/api/gmail/auth", (req, res) => {
+    try {
+        if (!gmailOTPService) {
+            return res.status(503).json({ message: "Gmail service not initialized" });
+        }
+        
+        const authUrl = gmailOTPService.getAuthUrl();
+        res.json({ authUrl });
+    } catch (error) {
+        console.error("Error getting Gmail auth URL:", error.message);
+        res.status(500).json({ message: "Failed to get authorization URL" });
+    }
+});
+
+app.post("/api/gmail/callback", async (req, res) => {
+    try {
+        const { code } = req.body;
+        if (!code) {
+            return res.status(400).json({ message: "Authorization code is required" });
+        }
+
+        await gmailOTPService.setCredentials(code);
+        otpServiceReady = true;
+        
+        res.json({ message: "Gmail authorization successful! OTP service is now ready." });
+    } catch (error) {
+        console.error("Error setting Gmail credentials:", error.message);
+        res.status(500).json({ message: "Failed to authorize Gmail access" });
+    }
+});
+
+// Step 1: Request OTP for signup
+app.post("/api/auth/request-signup-otp", async (req, res) => {
+    const { fullName, email, password, phone } = req.body;
+    
+    try {
+        // Check if user already exists
+        const existingUser = await User.findOne({ email });
+        if (existingUser) {
+            return res.status(400).json({ message: "Email already registered" });
+        }
+
+        // Validate required fields
+        if (!fullName || !email || !password) {
+            return res.status(400).json({ message: "Full name, email, and password are required" });
+        }
+
+        // Check if OTP service is ready
+        try {
+            await ensureOTPServiceReady();
+        } catch (error) {
+            return res.status(503).json({ 
+                message: "OTP service not available. Please contact administrator.",
+                needsGmailAuth: true
+            });
+        }
+
+        // Store signup data temporarily in session
+        req.session.pendingSignup = {
+            fullName,
+            email,
+            password,
+            phone,
+            timestamp: Date.now()
+        };
+
+        // Send OTP
+        await gmailOTPService.sendOTP(email, 'signup');
+        
+        res.json({ 
+            message: "Verification code sent to your email. Please check your inbox.",
+            email: email
+        });
+    } catch (error) {
+        console.error("Error requesting signup OTP:", error.message);
+        res.status(500).json({ message: "Failed to send verification code" });
+    }
+});
+
+// Step 2: Verify OTP and complete signup
+app.post("/api/auth/verify-signup-otp", async (req, res) => {
+    const { email, otp } = req.body;
+    
+    try {
+        if (!email || !otp) {
+            return res.status(400).json({ message: "Email and OTP are required" });
+        }
+
+        // Check if we have pending signup data
+        if (!req.session.pendingSignup || req.session.pendingSignup.email !== email) {
+            return res.status(400).json({ message: "No pending signup found for this email" });
+        }
+
+        // Check if signup data is not too old (15 minutes)
+        const signupAge = Date.now() - req.session.pendingSignup.timestamp;
+        if (signupAge > 15 * 60 * 1000) {
+            delete req.session.pendingSignup;
+            return res.status(400).json({ message: "Signup session expired. Please start over." });
+        }
+
+        // Verify OTP
+        const verification = gmailOTPService.verifyOTP(email, otp);
+        if (!verification.success) {
+            return res.status(400).json({ message: verification.message });
+        }
+
+        // Create user account
+        const { fullName, password, phone } = req.session.pendingSignup;
+        const hashedPassword = await bcrypt.hash(password, 10);
+        
+        const user = new User({ 
+            fullName, 
+            email, 
+            password: hashedPassword, 
+            phone,
+            emailVerified: true,
+            verifiedAt: new Date()
+        });
+        await user.save();
+
+        // Create user settings
+        await new UserSettings({ userId: user._id }).save();
+
+        // Set session
+        req.session.userId = user._id;
+        delete req.session.pendingSignup;
+
+        res.status(201).json({ 
+            message: "Account created and verified successfully!",
+            user: { fullName: user.fullName, email: user.email }
+        });
+    } catch (error) {
+        console.error("Error verifying signup OTP:", error.message);
+        res.status(500).json({ message: "Failed to verify account" });
+    }
+});
+
+// Step 1: Request OTP for signin
+app.post("/api/auth/request-signin-otp", async (req, res) => {
+    const { email, password } = req.body;
+    
+    try {
+        if (!email || !password) {
+            return res.status(400).json({ message: "Email and password are required" });
+        }
+
+        // Check if user exists and password is correct
+        const user = await User.findOne({ email });
+        if (!user) {
+            return res.status(400).json({ message: "Invalid credentials" });
+        }
+
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) {
+            return res.status(400).json({ message: "Invalid credentials" });
+        }
+
+        // Check if OTP service is ready
+        try {
+            await ensureOTPServiceReady();
+        } catch (error) {
+            return res.status(503).json({ 
+                message: "OTP service not available. Please contact administrator.",
+                needsGmailAuth: true
+            });
+        }
+
+        // Store signin data temporarily in session
+        req.session.pendingSignin = {
+            userId: user._id,
+            email: user.email,
+            timestamp: Date.now()
+        };
+
+        // Send OTP
+        await gmailOTPService.sendOTP(email, 'signin');
+        
+        res.json({ 
+            message: "Verification code sent to your email. Please check your inbox.",
+            email: email
+        });
+    } catch (error) {
+        console.error("Error requesting signin OTP:", error.message);
+        res.status(500).json({ message: "Failed to send verification code" });
+    }
+});
+
+// Step 2: Verify OTP and complete signin
+app.post("/api/auth/verify-signin-otp", async (req, res) => {
+    const { email, otp } = req.body;
+    
+    try {
+        if (!email || !otp) {
+            return res.status(400).json({ message: "Email and OTP are required" });
+        }
+
+        // Check if we have pending signin data
+        if (!req.session.pendingSignin || req.session.pendingSignin.email !== email) {
+            return res.status(400).json({ message: "No pending signin found for this email" });
+        }
+
+        // Check if signin data is not too old (15 minutes)
+        const signinAge = Date.now() - req.session.pendingSignin.timestamp;
+        if (signinAge > 15 * 60 * 1000) {
+            delete req.session.pendingSignin;
+            return res.status(400).json({ message: "Signin session expired. Please start over." });
+        }
+
+        // Verify OTP
+        const verification = gmailOTPService.verifyOTP(email, otp);
+        if (!verification.success) {
+            return res.status(400).json({ message: verification.message });
+        }
+
+        // Get user data
+        const user = await User.findById(req.session.pendingSignin.userId);
+        if (!user) {
+            return res.status(400).json({ message: "User not found" });
+        }
+
+        // Set session
+        req.session.userId = user._id;
+        delete req.session.pendingSignin;
+
+        res.json({ 
+            message: "Signed in successfully!", 
+            user: { fullName: user.fullName, email: user.email }
+        });
+    } catch (error) {
+        console.error("Error verifying signin OTP:", error.message);
+        res.status(500).json({ message: "Failed to verify signin" });
+    }
+});
+
+// Legacy routes (backward compatibility - will work if OTP service is not ready)
 app.post("/api/auth/signup", async (req, res) => {
     const { fullName, email, password, phone } = req.body;
+    
+    // Check if OTP service is ready
+    if (otpServiceReady && gmailOTPService && gmailOTPService.isReady()) {
+        return res.status(400).json({ 
+            message: "Please use the new OTP-based signup process",
+            useOTP: true,
+            redirectToOTP: true
+        });
+    }
+    
+    // Fallback to legacy signup if OTP service is not ready
     try {
         const hashedPassword = await bcrypt.hash(password, 10);
-        const user = new User({ fullName, email, password: hashedPassword, phone });
+        const user = new User({ 
+            fullName, 
+            email, 
+            password: hashedPassword, 
+            phone,
+            emailVerified: false // Mark as not verified since no OTP was used
+        });
         await user.save();
 
         req.session.userId = user._id;
         await new UserSettings({ userId: user._id }).save();
 
-        res.status(201).json({ message: "Account created successfully!" });
+        res.status(201).json({ 
+            message: "Account created successfully! (Email verification will be required once OTP service is set up)",
+            user: { fullName: user.fullName, email: user.email }
+        });
     } catch (error) {
-        console.error("Error during sign-up:", error.message);
+        console.error("Error during legacy sign-up:", error.message);
         res.status(400).json({ message: "Email already in use or invalid data." });
     }
 });
 
 app.post("/api/auth/signin", async (req, res) => {
     const { email, password } = req.body;
+    
+    // Check if OTP service is ready
+    if (otpServiceReady && gmailOTPService && gmailOTPService.isReady()) {
+        return res.status(400).json({ 
+            message: "Please use the new OTP-based signin process",
+            useOTP: true,
+            redirectToOTP: true
+        });
+    }
+    
+    // Fallback to legacy signin if OTP service is not ready
     try {
         const user = await User.findOne({ email });
         if (!user) return res.status(400).json({ message: "Invalid credentials." });
@@ -265,10 +587,33 @@ app.post("/api/auth/signin", async (req, res) => {
         if (!isMatch) return res.status(400).json({ message: "Invalid credentials." });
 
         req.session.userId = user._id;
-        res.json({ message: "Signed in successfully!", user: { fullName: user.fullName } });
+        res.json({ 
+            message: "Signed in successfully! (Email verification will be required once OTP service is set up)", 
+            user: { fullName: user.fullName, email: user.email }
+        });
     } catch (error) {
-        console.error("Error during sign-in:", error.message);
+        console.error("Error during legacy sign-in:", error.message);
         res.status(500).json({ message: "Internal server error." });
+    }
+});
+
+// OTP Service Status Route
+app.get("/api/otp/status", (req, res) => {
+    try {
+        const status = gmailOTPService ? gmailOTPService.getStatus() : {
+            initialized: false,
+            hasCredentials: false,
+            hasGmailAPI: false,
+            ready: false
+        };
+        
+        res.json({
+            otpServiceReady,
+            ...status,
+            needsSetup: !otpServiceReady
+        });
+    } catch (error) {
+        res.status(500).json({ message: "Failed to get OTP service status" });
     }
 });
 
@@ -348,8 +693,8 @@ app.post("/api/profile/link-wallet", isAuthenticated, async (req, res) => {
 // Document Verification Route (omitted for brevity)
 app.post("/api/verify", isAuthenticated, upload.single("document"), async (req, res) => {
     try {
-        // Check if worker is ready
-        await ensureWorkerReady();
+        // Check if OCR service is ready
+        await ensureOCRServiceReady();
     } catch (error) {
         return res.status(503).json({ message: error.message });
     }
@@ -415,7 +760,7 @@ app.post("/api/verify", isAuthenticated, upload.single("document"), async (req, 
         // --- 2.1 OCR AND HASHING ---
         let text = '';
         try {
-            const result = await worker.recognize(req.file.buffer);
+            const result = await geminiOCRService.extractText(req.file.buffer, req.file.originalname);
             text = result.data.text;
             console.log("OCR Extracted Text:", text);
         } catch (ocrError) {
@@ -785,6 +1130,29 @@ app.get("/api/documents", isAuthenticated, async (req, res) => {
     }
 });
 
+// OCR Service Performance Monitoring Endpoint
+app.get("/api/ocr/stats", isAuthenticated, async (req, res) => {
+    try {
+        if (!geminiOCRService || !ocrServiceReady) {
+            return res.status(503).json({ message: "OCR service not available" });
+        }
+
+        const stats = geminiOCRService.getStats();
+        const performanceMetrics = geminiOCRService.getPerformanceMetrics();
+
+        res.json({
+            service: "Gemini OCR",
+            status: "ready",
+            stats: stats,
+            performance: performanceMetrics,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        console.error("Error fetching OCR stats:", error.message);
+        res.status(500).json({ message: "Failed to fetch OCR statistics." });
+    }
+});
+
 // Get document content from IPFS with MetaMask verification
 app.post("/api/documents/:docId/view", isAuthenticated, async (req, res) => {
     try {
@@ -890,6 +1258,11 @@ app.post("/api/contact", isAuthenticated, async (req, res) => {
         console.error("Error sending contact message:", error.message);
         res.status(500).json({ message: "Failed to send message." });
     }
+});
+
+// Gmail Setup Admin Route (for development/setup)
+app.get("/admin/gmail-setup", (req, res) => {
+    res.sendFile(path.join(__dirname, 'frontend', 'index.html'));
 });
 
 // Catch-all handler: send back vanilla frontend's index.html file for client-side routing

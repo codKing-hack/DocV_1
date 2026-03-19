@@ -1,7 +1,7 @@
 // ==================== DOCUMENT PORTAL - VANILLA JAVASCRIPT ==================== //
 
 // --- CONFIGURATION ---
-const API_BASE_URL = 'http://localhost:5000/api';
+const API_BASE_URL = 'http://localhost:3000/api';
 
 // --- CONSTANTS ---
 const COUNTRY_CODES = [
@@ -313,37 +313,58 @@ function togglePasswordVisibility(inputId) {
 }
 
 /**
- * Send OTP to email (Mock)
+ * Send OTP to email via Backend
  */
-function sendEmailOTP() {
+async function sendEmailOTP() {
     const emailInput = document.getElementById('signup-email');
     const email = emailInput.value;
+    const fullName = document.getElementById('signup-name').value;
+    const password = document.getElementById('signup-password').value;
+    const phone = document.getElementById('signup-phone').value;
     
     if (!email || !email.includes('@')) {
         showToast('Please enter a valid email address', 'error');
         return;
     }
     
-    // Generate 6-digit OTP
-    generatedOTP = Math.floor(100000 + Math.random() * 900000).toString();
-    console.log('Use this OTP to verify:', generatedOTP);
+    if (!fullName || !password) {
+        showToast('Please fill out Name and Password before requesting OTP', 'error');
+        return;
+    }
     
-    // Show OTP input container
-    document.getElementById('email-otp-container').classList.remove('hidden');
-    const btn = document.getElementById('verify-email-btn');
-    btn.disabled = true;
-    btn.textContent = 'Sent';
-    btn.classList.add('opacity-50', 'cursor-not-allowed');
-    
-    showToast(`Verification code sent to ${email}`, 'success');
-    // Simulate email arrival
-    setTimeout(() => {
-        alert(`DEMO MODE: Your verification code is ${generatedOTP}`);
-    });
-    
-    // Remove after 4.5 seconds (simulated)
-    // In demo mode, we just alert
-    // Correctly close sendEmailOTP:
+    toggleLoading(true);
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth/request-signup-otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fullName, email, password, phone }),
+            credentials: 'include'
+        });
+
+        const data = await response.json();
+
+        if (response.ok) {
+            // Show OTP input container
+            document.getElementById('email-otp-container').classList.remove('hidden');
+            const btn = document.getElementById('verify-email-btn');
+            btn.disabled = true;
+            btn.textContent = 'Sent';
+            btn.classList.add('opacity-50', 'cursor-not-allowed');
+            
+            showToast(`Verification code sent to ${email}`, 'success');
+        } else {
+            showToast(data.message || 'Failed to send OTP', 'error');
+            if (data.needsGmailAuth) {
+                console.error("Backend requires Gmail OAuth Setup first.");
+            }
+        }
+    } catch (error) {
+        console.error('Send OTP error:', error);
+        showToast('Connection error. Please try again.', 'error');
+    } finally {
+        toggleLoading(false);
+    }
 }
 
 // ============================================
@@ -351,24 +372,60 @@ function sendEmailOTP() {
 // ============================================
 
 /**
- * Verify entered OTP
+ * Verify entered OTP via Backend
  */
-function verifyEmailOTP() {
+async function verifyEmailOTP() {
+    const email = document.getElementById('signup-email').value;
     const input = document.getElementById('email-otp-input');
     const enteredOTP = input.value;
     
-    if (enteredOTP === generatedOTP) {
-        isEmailVerified = true;
-        document.getElementById('email-otp-container').classList.add('hidden');
-        const btn = document.getElementById('verify-email-btn');
-        btn.textContent = 'Verified';
-        btn.classList.remove('bg-slate-800', 'opacity-50', 'cursor-not-allowed');
-        btn.classList.add('bg-green-600');
-        document.getElementById('signup-email').readOnly = true;
-        
-        showToast('Email verified successfully!', 'success');
-    } else {
-        showToast('Invalid verification code', 'error');
+    if (!enteredOTP) {
+        showToast('Please enter the verification code', 'error');
+        return;
+    }
+
+    toggleLoading(true);
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth/verify-signup-otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, otp: enteredOTP }),
+            credentials: 'include'
+        });
+
+        const data = await response.json();
+
+        if (response.ok) {
+            isEmailVerified = true;
+            document.getElementById('email-otp-container').classList.add('hidden');
+            
+            // Switch to successful UI context
+            const btn = document.getElementById('verify-email-btn');
+            btn.textContent = 'Verified';
+            btn.classList.remove('bg-slate-800', 'opacity-50', 'cursor-not-allowed');
+            btn.classList.add('bg-green-600');
+            document.getElementById('signup-email').readOnly = true;
+            
+            showToast('Email verified successfully!', 'success');
+            
+            // Auto sign in user if account created successfully
+            if (data.user) {
+                currentUser = data.user;
+                setTimeout(() => {
+                    showPage('dashboard');
+                    showDashboardSection('home');
+                    updateUserInterface();
+                }, 1500);
+            }
+        } else {
+            showToast(data.message || 'Invalid verification code', 'error');
+        }
+    } catch (error) {
+        console.error('Verify OTP error:', error);
+        showToast('Connection error. Please try again.', 'error');
+    } finally {
+        toggleLoading(false);
     }
 }
 
@@ -1153,7 +1210,7 @@ function getDocumentInventoryHTML() {
                             </button>
                         </div>
                     ` : docs.map(doc => `
-                        <div class="p-6 hover:bg-slate-50 transition-colors document-card cursor-pointer" onclick="viewDocument('${doc.id}')">
+                        <div class="p-6 hover:bg-slate-50 transition-colors document-card ${doc.status === 'Rejected' ? '' : 'cursor-pointer'}" onclick="${doc.status === 'Rejected' ? `showToast('This document has been rejected', 'error')` : `viewDocument('${doc.id}')`}">
                             <div class="flex items-center justify-between">
                                 <div class="flex items-center gap-4">
                                     <div class="text-3xl">${getStatusIcon(doc.status)}</div>
@@ -2303,6 +2360,11 @@ async function viewDocument(docId) {
     if (!doc) {
         console.error('Document not found:', docId);
         showToast('Document not found', 'error');
+        return;
+    }
+
+    if (doc.status === 'Rejected') {
+        showToast('This document has been rejected and cannot be viewed', 'error');
         return;
     }
     

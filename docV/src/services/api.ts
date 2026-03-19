@@ -35,6 +35,56 @@ async function handleResponse<T>(response: Response): Promise<T> {
 
 // Authentication Services
 export const authService = {
+  // New OTP-based signup flow
+  async requestSignupOTP(userData: { fullName: string; email: string; phone: string; password: string }) {
+    return withNetworkRetry(async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/request-signup-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(userData),
+        credentials: 'include'
+      });
+      return handleResponse(response);
+    });
+  },
+
+  async verifySignupOTP(data: { email: string; otp: string }) {
+    return withNetworkRetry(async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/verify-signup-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        credentials: 'include'
+      });
+      return handleResponse(response);
+    });
+  },
+
+  async requestSigninOTP(credentials: { email: string; password: string }) {
+    return withNetworkRetry(async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/request-signin-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(credentials),
+        credentials: 'include'
+      });
+      return handleResponse(response);
+    });
+  },
+
+  async verifySigninOTP(data: { email: string; otp: string }) {
+    return withNetworkRetry(async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/verify-signin-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        credentials: 'include'
+      });
+      return handleResponse(response);
+    });
+  },
+
+  // Legacy methods (kept for backward compatibility but will return error messages)
   async signup(userData: { fullName: string; email: string; phone: string; password: string }) {
     return withNetworkRetry(async () => {
       const response = await fetch(`${API_BASE_URL}/auth/signup`, {
@@ -63,6 +113,16 @@ export const authService = {
     return withNetworkRetry(async () => {
       const response = await fetch(`${API_BASE_URL}/auth/logout`, {
         method: 'POST',
+        credentials: 'include'
+      });
+      return handleResponse(response);
+    });
+  },
+
+  // OTP Service Status
+  async getOTPStatus() {
+    return withNetworkRetry(async () => {
+      const response = await fetch(`${API_BASE_URL}/otp/status`, {
         credentials: 'include'
       });
       return handleResponse(response);
