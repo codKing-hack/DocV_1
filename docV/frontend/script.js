@@ -170,6 +170,8 @@ let userStatistics = {};
 let isLoading = false;
 let isEmailVerified = false;
 let generatedOTP = null;
+let otpMode = null;          // 'signup' | 'signin'  — used by the OTP page
+let otpPendingEmail = null;  // email the OTP was sent to
 
 // --- UTILITY FUNCTIONS ---
 
@@ -313,121 +315,139 @@ function togglePasswordVisibility(inputId) {
 }
 
 /**
- * Send OTP to email via Backend
+ * Show the shared OTP verification page.
+ * @param {string} email   - The email address the OTP was sent to
+ * @param {string} mode    - 'signup' or 'signin'
  */
-async function sendEmailOTP() {
-    const emailInput = document.getElementById('signup-email');
-    const email = emailInput.value;
-    const fullName = document.getElementById('signup-name').value;
-    const password = document.getElementById('signup-password').value;
-    const phone = document.getElementById('signup-phone').value;
-    
-    if (!email || !email.includes('@')) {
-        showToast('Please enter a valid email address', 'error');
-        return;
-    }
-    
-    if (!fullName || !password) {
-        showToast('Please fill out Name and Password before requesting OTP', 'error');
-        return;
-    }
-    
-    toggleLoading(true);
+function showOTPPage(email, mode) {
+    otpMode = mode;
+    otpPendingEmail = email;
 
-    try {
-        const response = await fetch(`${API_BASE_URL}/auth/request-signup-otp`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fullName, email, password, phone }),
-            credentials: 'include'
-        });
+    document.getElementById('otp-email-display').textContent = email;
+    document.getElementById('otp-subtitle').textContent =
+        mode === 'signup'
+            ? 'Enter the code we sent to complete your account setup'
+            : 'Enter the code we sent to verify it\'s you';
+    document.getElementById('otp-input').value = '';
+    const errEl = document.getElementById('otp-error');
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
 
-        const data = await response.json();
-
-        if (response.ok) {
-            // Show OTP input container
-            document.getElementById('email-otp-container').classList.remove('hidden');
-            const btn = document.getElementById('verify-email-btn');
-            btn.disabled = true;
-            btn.textContent = 'Sent';
-            btn.classList.add('opacity-50', 'cursor-not-allowed');
-            
-            showToast(`Verification code sent to ${email}`, 'success');
-        } else {
-            showToast(data.message || 'Failed to send OTP', 'error');
-            if (data.needsGmailAuth) {
-                console.error("Backend requires Gmail OAuth Setup first.");
-            }
-        }
-    } catch (error) {
-        console.error('Send OTP error:', error);
-        showToast('Connection error. Please try again.', 'error');
-    } finally {
-        toggleLoading(false);
-    }
+    showPage('otpPage');
+    setTimeout(() => document.getElementById('otp-input').focus(), 300);
 }
-
-// ============================================
-// RESTORED FUNCTIONS
-// ============================================
 
 /**
- * Verify entered OTP via Backend
+ * Verify the OTP entered on the OTP page.
  */
-async function verifyEmailOTP() {
-    const email = document.getElementById('signup-email').value;
-    const input = document.getElementById('email-otp-input');
-    const enteredOTP = input.value;
-    
-    if (!enteredOTP) {
-        showToast('Please enter the verification code', 'error');
+async function verifyOTPPage() {
+    const otp = document.getElementById('otp-input').value.trim();
+    const errEl = document.getElementById('otp-error');
+    errEl.classList.add('hidden');
+
+    if (!otp || otp.length !== 6) {
+        errEl.textContent = 'Please enter the 6-digit verification code.';
+        errEl.classList.remove('hidden');
         return;
     }
 
+    const btn = document.getElementById('otp-verify-btn');
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
     toggleLoading(true);
 
     try {
-        const response = await fetch(`${API_BASE_URL}/auth/verify-signup-otp`, {
+        const endpoint = otpMode === 'signup'
+            ? `${API_BASE_URL}/auth/verify-signup-otp`
+            : `${API_BASE_URL}/auth/verify-signin-otp`;
+
+        const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, otp: enteredOTP }),
+            body: JSON.stringify({ email: otpPendingEmail, otp }),
             credentials: 'include'
         });
 
         const data = await response.json();
 
         if (response.ok) {
-            isEmailVerified = true;
-            document.getElementById('email-otp-container').classList.add('hidden');
-            
-            // Switch to successful UI context
-            const btn = document.getElementById('verify-email-btn');
-            btn.textContent = 'Verified';
-            btn.classList.remove('bg-slate-800', 'opacity-50', 'cursor-not-allowed');
-            btn.classList.add('bg-green-600');
-            document.getElementById('signup-email').readOnly = true;
-            
-            showToast('Email verified successfully!', 'success');
-            
-            // Auto sign in user if account created successfully
-            if (data.user) {
-                currentUser = data.user;
-                setTimeout(() => {
-                    showPage('dashboard');
-                    showDashboardSection('home');
-                    updateUserInterface();
-                }, 1500);
-            }
+            currentUser = data.user;
+            showToast(
+                otpMode === 'signup'
+                    ? `Welcome, ${data.user.fullName}! Your account is verified.`
+                    : `Welcome back, ${data.user.fullName}!`,
+                'success'
+            );
+            showPage('dashboard');
+            showDashboardSection('home');
+            updateUserInterface();
         } else {
-            showToast(data.message || 'Invalid verification code', 'error');
+            errEl.textContent = data.message || 'Invalid code. Please try again.';
+            errEl.classList.remove('hidden');
         }
     } catch (error) {
-        console.error('Verify OTP error:', error);
-        showToast('Connection error. Please try again.', 'error');
+        console.error('OTP verify error:', error);
+        errEl.textContent = 'Connection error. Please try again.';
+        errEl.classList.remove('hidden');
     } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify & Continue';
         toggleLoading(false);
     }
 }
+
+/**
+ * Resend OTP (re-triggers the correct request-otp endpoint).
+ */
+async function resendOTP() {
+    if (!otpPendingEmail || !otpMode) return;
+
+    const btn = document.getElementById('otp-resend-btn');
+    btn.disabled = true;
+    btn.textContent = 'Sending…';
+    toggleLoading(true);
+
+    try {
+        // For resend we need the stored form data (signup) or just email+password (signin)
+        // We store them in the session on the server side already, so we just hit request-otp again
+        // For signup the session already has the pending data; send the minimal info to re-trigger
+        const endpoint = otpMode === 'signup'
+            ? `${API_BASE_URL}/auth/request-signup-otp`
+            : `${API_BASE_URL}/auth/request-signin-otp`;
+
+        // For signup resend, send the cached pending signup data (stored in session on backend)
+        // We just need email — the session on the server still holds fullName/password/phone
+        const body = otpMode === 'signup'
+            ? { email: otpPendingEmail, _resend: true }   // server will use session data
+            : { email: otpPendingEmail, _resend: true };
+
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            credentials: 'include'
+        });
+
+        const data = await response.json();
+        if (response.ok) {
+            showToast('New code sent! Check your inbox.', 'success');
+            document.getElementById('otp-input').value = '';
+            document.getElementById('otp-input').focus();
+        } else {
+            showToast(data.message || 'Could not resend code', 'error');
+        }
+    } catch (error) {
+        showToast('Connection error. Please try again.', 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'Resend';
+        toggleLoading(false);
+    }
+}
+
+// Legacy stub — no longer shown in UI but kept to avoid JS errors if called
+function sendEmailOTP() {}
+function verifyEmailOTP() {}
 
 // --- NAVIGATION FUNCTIONS ---
 
@@ -439,6 +459,7 @@ function showPage(pageId) {
     // Hide all pages
     document.getElementById('guestPage').classList.add('hidden');
     document.getElementById('authPage').classList.add('hidden');
+    document.getElementById('otpPage').classList.add('hidden');
     document.getElementById('dashboard').classList.add('hidden');
 
     // Show requested page
@@ -647,61 +668,51 @@ function showDashboardSection(sectionId) {
 // --- AUTHENTICATION FUNCTIONS ---
 
 /**
- * Handle user signup
- * @param {Event} e - Form submit event
+ * Handle user signup — Step 1: validate form and send OTP, then show OTP page.
  */
 async function handleSignup(e) {
     e.preventDefault();
-    toggleLoading(true);
 
     const formData = new FormData(e.target);
-
-    // Validation
-    const password = formData.get('password');
+    const fullName  = formData.get('fullName');
+    const email     = formData.get('email');
+    const password  = formData.get('password');
     const confirmPassword = document.getElementById('signup-confirm-password').value;
-    
-    if (password !== confirmPassword) {
-        showAuthError('Passwords do not match');
-        toggleLoading(false);
-        return;
-    }
-    
-    if (!isEmailVerified) {
-        showAuthError('Please verify your email address first');
-        toggleLoading(false);
-        return;
-    }
-
-    // Construct full phone number
     const countryCode = document.getElementById('country-code').value;
-    const phoneNumber = formData.get('phone');
-    const fullPhone = `${countryCode} ${phoneNumber}`;
+    const phone = `${countryCode} ${formData.get('phone')}`;
 
-    const userData = {
-        fullName: formData.get('fullName'),
-        email: formData.get('email'),
-        phone: fullPhone,
-        password: password
-    };
+    // Client-side validations
+    if (!fullName || !email || !password) {
+        showAuthError('Please fill in all required fields.');
+        return;
+    }
+    if (password !== confirmPassword) {
+        showAuthError('Passwords do not match.');
+        return;
+    }
+    if (password.length < 8) {
+        showAuthError('Password must be at least 8 characters.');
+        return;
+    }
+
+    toggleLoading(true);
 
     try {
-        const response = await fetch(`${API_BASE_URL}/auth/signup`, {
+        const response = await fetch(`${API_BASE_URL}/auth/request-signup-otp`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(userData),
+            body: JSON.stringify({ fullName, email, password, phone }),
             credentials: 'include'
         });
-
         const data = await response.json();
 
         if (response.ok) {
-            showToast('Account created successfully!', 'success');
-            setTimeout(() => switchAuthTab('signin'), 1000);
+            showOTPPage(email, 'signup');
         } else {
-            showAuthError(data.message || 'Signup failed');
+            showAuthError(data.message || 'Could not send verification code.');
         }
-    } catch (error) {
-        console.error('Signup error:', error);
+    } catch (err) {
+        console.error('Signup error:', err);
         showAuthError('Connection error. Please try again.');
     } finally {
         toggleLoading(false);
@@ -709,40 +720,38 @@ async function handleSignup(e) {
 }
 
 /**
- * Handle user signin
- * @param {Event} e - Form submit event
+ * Handle user signin — Step 1: validate credentials and send OTP, then show OTP page.
  */
 async function handleSignin(e) {
     e.preventDefault();
-    toggleLoading(true);
 
     const formData = new FormData(e.target);
-    const credentials = {
-        email: formData.get('email'),
-        password: formData.get('password')
-    };
+    const email    = formData.get('email');
+    const password = formData.get('password');
+
+    if (!email || !password) {
+        showAuthError('Please enter your email and password.');
+        return;
+    }
+
+    toggleLoading(true);
 
     try {
-        const response = await fetch(`${API_BASE_URL}/auth/signin`, {
+        const response = await fetch(`${API_BASE_URL}/auth/request-signin-otp`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(credentials),
+            body: JSON.stringify({ email, password }),
             credentials: 'include'
         });
-
         const data = await response.json();
 
         if (response.ok) {
-            currentUser = data.user;
-            showToast(`Welcome back, ${data.user.fullName}!`, 'success');
-            showPage('dashboard');
-            showDashboardSection('home');
-            updateUserInterface();
+            showOTPPage(email, 'signin');
         } else {
-            showAuthError(data.message || 'Invalid credentials');
+            showAuthError(data.message || 'Invalid credentials.');
         }
-    } catch (error) {
-        console.error('Signin error:', error);
+    } catch (err) {
+        console.error('Signin error:', err);
         showAuthError('Connection error. Please try again.');
     } finally {
         toggleLoading(false);
@@ -2696,6 +2705,14 @@ document.addEventListener('DOMContentLoaded', function() {
     if (signupForm) {
         signupForm.addEventListener('submit', handleSignup);
     }
+
+    // Enter key submits OTP page
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && document.getElementById('otpPage') && !document.getElementById('otpPage').classList.contains('hidden')) {
+            e.preventDefault();
+            verifyOTPPage();
+        }
+    });
     
     // Setup responsive sidebar
     window.addEventListener('resize', function() {
@@ -2715,3 +2732,6 @@ window.switchAuthTab = switchAuthTab;
 window.toggleSidebar = toggleSidebar;
 window.showDashboardSection = showDashboardSection;
 window.handleLogout = handleLogout;
+window.verifyOTPPage = verifyOTPPage;
+window.resendOTP = resendOTP;
+window.showOTPPage = showOTPPage;

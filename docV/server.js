@@ -327,17 +327,31 @@ app.post("/api/gmail/callback", async (req, res) => {
 
 // Step 1: Request OTP for signup
 app.post("/api/auth/request-signup-otp", async (req, res) => {
-    const { fullName, email, password, phone } = req.body;
+    const { fullName, email: bodyEmail, password, phone, _resend } = req.body;
     
     try {
+        // Support resend: use session data if _resend flag is set
+        let signupEmail = bodyEmail;
+        let signupFullName = fullName;
+        let signupPassword = password;
+        let signupPhone = phone;
+
+        if (_resend && req.session.pendingSignup) {
+            // Resend: pull from existing session
+            signupEmail    = req.session.pendingSignup.email;
+            signupFullName = req.session.pendingSignup.fullName;
+            signupPassword = req.session.pendingSignup.password;
+            signupPhone    = req.session.pendingSignup.phone;
+        }
+
         // Check if user already exists
-        const existingUser = await User.findOne({ email });
+        const existingUser = await User.findOne({ email: signupEmail });
         if (existingUser) {
             return res.status(400).json({ message: "Email already registered" });
         }
 
         // Validate required fields
-        if (!fullName || !email || !password) {
+        if (!signupFullName || !signupEmail || !signupPassword) {
             return res.status(400).json({ message: "Full name, email, and password are required" });
         }
 
@@ -346,32 +360,33 @@ app.post("/api/auth/request-signup-otp", async (req, res) => {
             await ensureOTPServiceReady();
         } catch (error) {
             return res.status(503).json({ 
-                message: "OTP service not available. Please contact administrator.",
+                message: "OTP service not available. Please check GMAIL_EMAIL and GMAIL_APP_PASSWORD in .env.",
                 needsGmailAuth: true
             });
         }
 
         // Store signup data temporarily in session
         req.session.pendingSignup = {
-            fullName,
-            email,
-            password,
-            phone,
+            fullName: signupFullName,
+            email: signupEmail,
+            password: signupPassword,
+            phone: signupPhone,
             timestamp: Date.now()
         };
 
         // Send OTP
-        await gmailOTPService.sendOTP(email, 'signup');
+        await gmailOTPService.sendOTP(signupEmail, 'signup');
         
         res.json({ 
             message: "Verification code sent to your email. Please check your inbox.",
-            email: email
+            email: signupEmail
         });
     } catch (error) {
         console.error("Error requesting signup OTP:", error.message);
-        res.status(500).json({ message: "Failed to send verification code" });
+        res.status(500).json({ message: "Failed to send verification code: " + error.message });
     }
 });
+
 
 // Step 2: Verify OTP and complete signup
 app.post("/api/auth/verify-signup-otp", async (req, res) => {

@@ -6,6 +6,10 @@ yarn-error.log*
 
 # Environment Variables (NEVER COMMIT THESE!)
 .env
+
+# Google OAuth2 credentials (NEVER COMMIT THESE!)
+credentials.json
+token.json
 .env.local
 .env.development.local
 .env.test.local

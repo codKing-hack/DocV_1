@@ -1,7 +1,13 @@
 /**
  * Gmail OTP Service
- * 
- * Handles OTP generation and email sending via Nodemailer
+ * Sends OTP emails via Nodemailer using Gmail + App Password.
+ *
+ * Setup in .env:
+ *   GMAIL_EMAIL=your-email@gmail.com
+ *   GMAIL_APP_PASSWORD=abcd efgh ijkl mnop   (16-char App Password, spaces ok)
+ *
+ * How to get an App Password:
+ *   Google Account → Security → 2-Step Verification → App Passwords → Generate
  */
 
 import nodemailer from 'nodemailer';
@@ -9,190 +15,128 @@ import nodemailer from 'nodemailer';
 export class GmailOTPService {
     constructor() {
         this.transporter = null;
-        this.otpStore = new Map(); // In-memory OTP storage (use Redis in production)
+        this.otpStore = new Map();
         this.initialized = false;
     }
 
-    /**
-     * Initialize Nodemailer client
-     */
     async initialize() {
         try {
-            // Check if environment variables are set
             if (!process.env.GMAIL_EMAIL || !process.env.GMAIL_APP_PASSWORD) {
-                console.warn('⚠️ GMAIL_EMAIL or GMAIL_APP_PASSWORD not set in .env');
-                console.warn('⚠️ Gmail OTP Service will fail to send emails if not configured properly.');
+                throw new Error(
+                    'Missing GMAIL_EMAIL or GMAIL_APP_PASSWORD in .env file. ' +
+                    'Generate a 16-char App Password at: ' +
+                    'Google Account → Security → 2-Step Verification → App Passwords'
+                );
             }
 
+            // Create the transporter — this is the code from the snippet, adapted for the project
             this.transporter = nodemailer.createTransport({
                 service: 'gmail',
                 auth: {
                     user: process.env.GMAIL_EMAIL,
-                    pass: process.env.GMAIL_APP_PASSWORD
+                    pass: process.env.GMAIL_APP_PASSWORD   // 16-char App Password
                 }
             });
 
+            // Verify connection
+            await this.transporter.verify();
+
             this.initialized = true;
-            console.log('✅ Gmail OTP Service initialized successfully with Nodemailer');
+            console.log(`✅ Gmail OTP Service ready (sending from ${process.env.GMAIL_EMAIL})`);
             return true;
         } catch (error) {
-            console.error('❌ Error initializing Gmail OTP Service:', error.message);
+            console.error('❌ Gmail OTP Service init error:', error.message);
             this.initialized = false;
             throw error;
         }
     }
 
-    /**
-     * Generate a 6-digit OTP
-     */
+    // ─── OTP logic ────────────────────────────────────────────────
+
     generateOTP() {
         return Math.floor(100000 + Math.random() * 900000).toString();
     }
 
-    /**
-     * Store OTP with expiration (5 minutes)
-     */
     storeOTP(email, otp) {
-        const expirationTime = Date.now() + (5 * 60 * 1000); // 5 minutes
-        this.otpStore.set(email, {
-            otp,
-            expiresAt: expirationTime,
-            attempts: 0
-        });
-        
-        // Clean up expired OTPs
-        setTimeout(() => {
-            this.otpStore.delete(email);
-        }, 5 * 60 * 1000);
+        const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes
+        this.otpStore.set(email, { otp, expiresAt, attempts: 0 });
+        setTimeout(() => this.otpStore.delete(email), 5 * 60 * 1000);
     }
 
-    /**
-     * Verify OTP
-     */
     verifyOTP(email, providedOTP) {
-        const storedData = this.otpStore.get(email);
-        
-        if (!storedData) {
-            return { success: false, message: 'OTP not found or expired' };
-        }
-        
-        if (Date.now() > storedData.expiresAt) {
-            this.otpStore.delete(email);
-            return { success: false, message: 'OTP has expired' };
-        }
-        
-        if (storedData.attempts >= 3) {
-            this.otpStore.delete(email);
-            return { success: false, message: 'Too many failed attempts' };
-        }
-        
-        if (storedData.otp !== providedOTP) {
-            storedData.attempts++;
-            return { success: false, message: 'Invalid OTP' };
-        }
-        
-        // OTP is valid
+        const stored = this.otpStore.get(email);
+        if (!stored)                        return { success: false, message: 'OTP not found or expired' };
+        if (Date.now() > stored.expiresAt)  { this.otpStore.delete(email); return { success: false, message: 'OTP has expired' }; }
+        if (stored.attempts >= 3)           { this.otpStore.delete(email); return { success: false, message: 'Too many failed attempts. Please request a new OTP.' }; }
+        if (stored.otp !== providedOTP)     { stored.attempts++; return { success: false, message: 'Invalid OTP' }; }
+
         this.otpStore.delete(email);
         return { success: true, message: 'OTP verified successfully' };
     }
 
-    /**
-     * Send OTP email
-     */
+    // ─── Email sending ────────────────────────────────────────────
+
     async sendOTP(email, type = 'signup') {
-        if (!this.initialized) {
-            throw new Error('Gmail OTP Service not initialized');
-        }
+        if (!this.initialized) throw new Error('Gmail OTP Service not initialized');
 
-        try {
-            const otp = this.generateOTP();
-            this.storeOTP(email, otp);
+        const otp = this.generateOTP();
+        this.storeOTP(email, otp);
 
-            const subject = type === 'signup' ? 
-                'Verify Your Email - Document Verification Portal' : 
-                'Sign In Verification - Document Verification Portal';
+        const subject = type === 'signup'
+            ? 'Verify Your Email – Document Verification Portal'
+            : 'Sign-In Verification – Document Verification Portal';
 
-            const htmlBody = `
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <meta charset="utf-8">
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title>Email Verification</title>
-                    <style>
-                        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 0; background-color: #f8fafc; }
-                        .container { max-width: 600px; margin: 0 auto; background-color: white; }
-                        .header { background: linear-gradient(135deg, #1e40af 0%, #3b82f6 100%); padding: 40px 20px; text-align: center; }
-                        .header h1 { color: white; margin: 0; font-size: 28px; font-weight: bold; }
-                        .content { padding: 40px 20px; }
-                        .otp-box { background-color: #f1f5f9; border: 2px dashed #3b82f6; border-radius: 12px; padding: 30px; text-align: center; margin: 30px 0; }
-                        .otp-code { font-size: 36px; font-weight: bold; color: #1e40af; letter-spacing: 8px; margin: 10px 0; }
-                        .footer { background-color: #f8fafc; padding: 20px; text-align: center; color: #64748b; font-size: 14px; }
-                        .warning { background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 15px; margin: 20px 0; }
-                    </style>
-                </head>
-                <body>
-                    <div class="container">
-                        <div class="header">
-                            <h1>🔐 Email Verification</h1>
-                        </div>
-                        <div class="content">
-                            <h2>Hello!</h2>
-                            <p>You're ${type === 'signup' ? 'creating a new account' : 'signing in'} to the Document Verification Portal. Please use the verification code below to complete the process:</p>
-                            
-                            <div class="otp-box">
-                                <p style="margin: 0; color: #64748b; font-size: 14px;">Your verification code is:</p>
-                                <div class="otp-code">${otp}</div>
-                                <p style="margin: 0; color: #64748b; font-size: 14px;">This code expires in 5 minutes</p>
-                            </div>
-                            
-                            <div class="warning">
-                                <strong>Security Notice:</strong> Never share this code with anyone. Our team will never ask for your verification code.
-                            </div>
-                            
-                            <p>If you didn't request this verification, please ignore this email.</p>
-                        </div>
-                        <div class="footer">
-                            <p>© 2026 Document Verification Portal. All rights reserved.</p>
-                            <p>This is an automated message, please do not reply to this email.</p>
-                        </div>
-                    </div>
-                </body>
-                </html>
-            `;
+        const mailOptions = {
+            from: `"Document Verification Portal" <${process.env.GMAIL_EMAIL}>`,
+            to: email,
+            subject,
+            text: `Your OTP is: ${otp}\n\nThis code expires in 5 minutes. Do not share it with anyone.`,
+            html: `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; background: #f8fafc; margin: 0; padding: 0; }
+    .wrap { max-width: 600px; margin: 30px auto; background: #fff; border-radius: 8px; overflow: hidden; }
+    .header { background: linear-gradient(135deg,#1e40af,#3b82f6); padding: 36px 24px; text-align: center; }
+    .header h1 { color: #fff; margin: 0; font-size: 24px; }
+    .body { padding: 36px 30px; }
+    .otp-box { background: #f1f5f9; border: 2px dashed #3b82f6; border-radius: 10px; padding: 28px; text-align: center; margin: 28px 0; }
+    .otp-code { font-size: 42px; font-weight: bold; color: #1e40af; letter-spacing: 10px; }
+    .warning { background: #fef3c7; border-left: 4px solid #f59e0b; padding: 14px; border-radius: 4px; margin-top: 20px; }
+    .footer { background: #f8fafc; text-align: center; color: #94a3b8; font-size: 12px; padding: 18px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header"><h1>🔐 Email Verification</h1></div>
+    <div class="body">
+      <p>You're ${type === 'signup' ? 'creating a new account' : 'signing in'} on the Document Verification Portal. Use the code below:</p>
+      <div class="otp-box">
+        <p style="margin:0;color:#64748b;font-size:14px;">Your verification code</p>
+        <div class="otp-code">${otp}</div>
+        <p style="margin:4px 0 0;color:#64748b;font-size:13px;">Expires in <strong>5 minutes</strong></p>
+      </div>
+      <div class="warning"><strong>Security Notice:</strong> Never share this code. We will never ask for it.</div>
+      <p style="margin-top:20px;">If you didn't request this, please ignore this email.</p>
+    </div>
+    <div class="footer">© 2026 Document Verification Portal &nbsp;|&nbsp; Automated message — do not reply</div>
+  </div>
+</body>
+</html>`
+        };
 
-            const mailOptions = {
-                from: process.env.GMAIL_EMAIL || '"Document Verification Portal" <no-reply@example.com>',
-                to: email,
-                subject: subject,
-                html: htmlBody
-            };
-
-            const info = await this.transporter.sendMail(mailOptions);
-            
-            console.log(`✅ OTP email sent successfully to ${email}`);
-            return {
-                success: true,
-                messageId: info.messageId,
-                message: 'OTP sent successfully'
-            };
-
-        } catch (error) {
-            console.error('❌ Error sending OTP email:', error.message);
-            throw new Error(`Failed to send OTP: ${error.message}`);
-        }
+        // Same pattern as the snippet: transporter.sendMail(...)
+        const info = await this.transporter.sendMail(mailOptions);
+        console.log(`✅ OTP sent to ${email} | messageId: ${info.messageId}`);
+        return { success: true, messageId: info.messageId, message: 'OTP sent successfully' };
     }
 
-    /**
-     * Check if service is ready
-     */
-    isReady() {
-        return this.initialized && this.transporter;
-    }
+    // ─── Status ───────────────────────────────────────────────────
 
-    /**
-     * Get service status
-     */
+    isReady() { return this.initialized && !!this.transporter; }
+
     getStatus() {
         return {
             initialized: this.initialized,
